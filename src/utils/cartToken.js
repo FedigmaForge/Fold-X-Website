@@ -1,10 +1,12 @@
 // A random id for the shopper's current bag, kept in their browser. Checkout
 // sends it with the email so an abandoned bag can be recovered later, and
 // with the order so the bag is marked recovered once bought.
+import { uuid } from '@/utils/uuid'
+
 const KEY = 'foldx-cart-token'
 const OFFER_KEY = 'foldx-offer-code'
 
-const fresh = () => `cart_${crypto.randomUUID()}`
+const fresh = () => `cart_${uuid()}`
 
 export function getCartToken() {
   try {

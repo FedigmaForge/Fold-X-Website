@@ -9,6 +9,7 @@ import useCartStore from '@/store/cartStore'
 import useSettingsStore from '@/store/settingsStore'
 import { INDIAN_STATES } from '@/data/indianStates'
 import toast from 'react-hot-toast'
+import { uuid } from '@/utils/uuid'
 import { getCartToken, resetCartToken, peekOfferCode, clearOfferCode, peekRecoveredContact, clearRecoveredContact } from '@/utils/cartToken'
 
 const STEPS = ['Address', 'Review Order', 'Payment']
@@ -42,7 +43,7 @@ export default function CheckoutPage() {
   const [paymentMethod, setPaymentMethod] = useState('online') // 'online' | 'cod'
   // One key per checkout visit: a double-clicked "Place order" for cash on
   // delivery returns the same order instead of creating two
-  const [checkoutKey] = useState(() => `cod_${crypto.randomUUID()}`)
+  const [checkoutKey] = useState(() => `cod_${uuid()}`)
 
   const { items, clearCart } = useCartStore()
   const { freeShippingThreshold, flatShippingFee, giftWrapFee: GIFT_WRAP_FEE } = useSettingsStore()
