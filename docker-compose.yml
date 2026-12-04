@@ -1,3 +1,11 @@
+# FoldX — the whole store in one command (see docs/DEPLOYMENT.md)
+#
+#   docker compose up -d --build                              # store on port 7001, database elsewhere (e.g. AWS RDS)
+#   docker compose --profile https up -d --build              # + automatic HTTPS for DOMAIN on ports 80/443
+#   docker compose --profile local-db --profile https up -d --build   # + MySQL on this server too
+#
+# Settings: ./.env (build options, domain, bundled-database passwords)
+#           ./backend/.env (API secrets: database URL, JWT, Razorpay, Gmail, Shiprocket)
 name: foldx
 
 services:
@@ -5,22 +13,70 @@ services:
     build: ./backend
     container_name: foldx-backend
     env_file: ./backend/.env
+    environment:
+      NODE_ENV: production
     volumes:
-      - foldx_uploads:/app/uploads   # product images survive rebuilds
+      - foldx_uploads:/app/uploads   # product images and videos survive rebuilds
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false              # only when the local-db profile is on
     restart: unless-stopped
     # no published port — only reachable through the frontend's nginx
 
   frontend:
     build:
-      context: .
+      context: ./frontend
       args:
         VITE_RAZORPAY_KEY_ID: ${VITE_RAZORPAY_KEY_ID:-}
+        VITE_GA_ID: ${VITE_GA_ID:-}
     container_name: foldx-frontend
     ports:
-      - "7001:80"
+      - "${HTTP_PORT:-7001}:80"
     depends_on:
       - backend
     restart: unless-stopped
 
+  # ── Optional: automatic HTTPS (Let's Encrypt) for DOMAIN ──────────────────
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: foldx-https
+    profiles: ["https"]
+    environment:
+      DOMAIN: ${DOMAIN:-}   # set in .env, e.g. www.foldx.co.in
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+    restart: unless-stopped
+
+  # ── Optional: MySQL on the same server (instead of AWS RDS) ──────────────
+  db:
+    image: mysql:8.4
+    container_name: foldx-db
+    profiles: ["local-db"]
+    environment:
+      MYSQL_DATABASE: foldx
+      MYSQL_USER: foldx
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}            # set both in .env
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - foldx_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
 volumes:
   foldx_uploads:
+  foldx_db:
+  caddy_data:
+  caddy_config:

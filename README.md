@@ -1,19 +1,38 @@
-# Fold-X-Website
-This is having Backend, Frontend and Dashboard Codes
+# FoldX — online store
 
-# React + Vite
+Handcrafted leather bags, India (INR, GST). A React storefront + admin dashboard
+and an Express + Prisma (MySQL) API.
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+```
+frontend/   React app — storefront and admin (Vite, Tailwind). Built into static files served by nginx
+backend/    Express API — orders, payments (Razorpay), emails (Gmail), delivery (Shiprocket), uploads
+deploy/     HTTPS config used by docker compose
+docs/       DEPLOYMENT.md (go-live guide), store policy drafts, logo
+docker-compose.yml   runs the whole store on a server
+PROJECT_STATUS.md    developer guide: what's built, how it works, what's left
+```
 
-Currently, two official plugins are available:
+## Run it on your computer
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Needs Node 22+ and MySQL 8.
 
-## React Compiler
+```bash
+npm run install:all
+cp frontend/.env.example frontend/.env
+cp backend/.env.example backend/.env        # set DATABASE_URL and JWT_SECRET
+cd backend && npx prisma migrate dev && npm run seed && cd ..   # demo data
+npm run dev                                   # storefront http://localhost:5173, admin /admin/login
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+`npm run check` runs lint, the backend tests and a production build.
 
-## Expanding the ESLint configuration
+## Put it live
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**. In short, on a server with Docker:
+
+```bash
+cp .env.example .env                  # your domain
+cp backend/.env.example backend/.env  # production secrets
+docker compose --profile https up -d --build
+docker compose exec backend npm run setup -- --email you@yourdomain.in --name "Your Name"
+```

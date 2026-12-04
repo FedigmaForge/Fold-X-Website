@@ -4,6 +4,7 @@ const morgan = require('morgan')
 
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler')
 const { UPLOAD_DIR } = require('./middleware/upload')
+const { securityHeaders, loginLimit, twoFactorLimit, signupLimit, resetLimit, formLimit } = require('./middleware/security')
 
 const authRoutes = require('./routes/auth.routes')
 const productsCsvRoutes = require('./routes/productsCsv.routes')
@@ -30,8 +31,15 @@ const financeRoutes = require('./routes/finance.routes')
 const cartsRoutes = require('./routes/carts.routes')
 const collectionsRoutes = require('./routes/collections.routes')
 const newsletterRoutes = require('./routes/newsletter.routes')
+const shippingRoutes = require('./routes/shipping.routes')
+const seoRoutes = require('./routes/seo.routes')
 
 const app = express()
+app.disable('x-powered-by')
+// Behind nginx/a load balancer, req.ip must be the visitor's address (rate limits
+// are per address). Trust only local/private proxies unless TRUST_PROXY says otherwise.
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback, uniquelocal')
+app.use(securityHeaders)
 
 // Vite auto-picks the next free port when 5173 is taken, so in addition to the
 // explicit CORS_ORIGIN list, allow any http://localhost:<port> origin — this
@@ -51,6 +59,13 @@ app.use(express.json({ limit: '2mb' }))
 app.use('/uploads', express.static(UPLOAD_DIR))
 
 app.get('/api/health', (req, res) => res.json({ ok: true }))
+
+// Brute-force and spam limits on the public sign-in / sign-up / form endpoints
+app.use(['/api/auth/login', '/api/admin/auth/login'], loginLimit)
+app.use(['/api/admin/auth/2fa', '/api/admin/auth/2fa/setup', '/api/admin/auth/2fa/enable'], twoFactorLimit)
+app.use('/api/auth/register', signupLimit)
+app.use(['/api/auth/forgot-password', '/api/auth/reset-password'], resetLimit)
+app.use(['/api/newsletter', '/api/carts/checkout', '/api/carts/reminders/stop'], formLimit)
 
 app.use('/api', authRoutes)
 app.use('/api', productsCsvRoutes) // before productRoutes: /admin/products/export.csv vs /:id
@@ -77,6 +92,8 @@ app.use('/api', financeRoutes)
 app.use('/api', cartsRoutes)
 app.use('/api', collectionsRoutes)
 app.use('/api', newsletterRoutes)
+app.use('/api', shippingRoutes)
+app.use('/api', seoRoutes)
 
 app.use(notFoundHandler)
 app.use(errorHandler)

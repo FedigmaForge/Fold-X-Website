@@ -17,7 +17,12 @@ async function getOrCreateSettings() {
 
 // Never sent to the storefront: payment key, the owner's registered names
 // (the site trades as FoldX only) and internal cost figures
-const PRIVATE_KEYS = ['razorpayKeyId', 'legalName', 'tradeName', 'businessType', 'shippingCostPerOrder']
+const PRIVATE_KEYS = [
+  'razorpayKeyId', 'legalName', 'tradeName', 'businessType', 'shippingCostPerOrder',
+  'shiprocketAutoCreate', 'shiprocketAutoShip', 'shiprocketPickupLocation', 'pickupPincode',
+  'parcelWeightKg', 'parcelLengthCm', 'parcelBreadthCm', 'parcelHeightCm',
+  'cartRemindersEnabled', 'cartReminder1Hours', 'cartReminder2Hours', 'cartReminderCode',
+]
 
 // GET /api/settings — public subset the storefront needs (Navbar/Footer/checkout)
 router.get('/settings', asyncRoute(async (req, res) => {
@@ -44,6 +49,9 @@ router.put('/admin/settings', requireRole(...CATALOG_WRITE_ROLES), asyncRoute(as
     'codEnabled', 'codFee', 'codMaxOrder', 'codMaxRefusals', 'codMaxOpen',
     'shippingCostPerOrder', 'require2FA',
     'customisationEnabled', 'customLeathers', 'customisationNote',
+    'shiprocketEnabled', 'shiprocketAutoCreate', 'shiprocketAutoShip', 'shiprocketPickupLocation', 'pickupPincode',
+    'parcelWeightKg', 'parcelLengthCm', 'parcelBreadthCm', 'parcelHeightCm',
+    'cartRemindersEnabled', 'cartReminder1Hours', 'cartReminder2Hours', 'cartReminderCode',
   ]) {
     if (req.body[key] !== undefined) data[key] = req.body[key]
   }
@@ -85,6 +93,41 @@ router.put('/admin/settings', requireRole(...CATALOG_WRITE_ROLES), asyncRoute(as
     data.defaultGstRate = Number(data.defaultGstRate)
     if (!Number.isFinite(data.defaultGstRate) || data.defaultGstRate < 0 || data.defaultGstRate > 100) {
       throw new HttpError(400, 'Default GST rate must be a percentage between 0 and 100')
+    }
+  }
+
+  for (const key of ['shiprocketEnabled', 'shiprocketAutoCreate', 'shiprocketAutoShip']) {
+    if (data[key] !== undefined) data[key] = !!data[key]
+  }
+  if (data.shiprocketPickupLocation !== undefined) {
+    data.shiprocketPickupLocation = String(data.shiprocketPickupLocation ?? '').trim().slice(0, 60)
+    if (!data.shiprocketPickupLocation) throw new HttpError(400, 'Enter the pickup location name exactly as it appears in Shiprocket')
+  }
+  if (data.pickupPincode !== undefined) {
+    data.pickupPincode = String(data.pickupPincode ?? '').trim()
+    if (data.pickupPincode && !/^[1-9]\d{5}$/.test(data.pickupPincode)) throw new HttpError(400, 'Pickup pincode must be 6 digits')
+  }
+  for (const key of ['parcelWeightKg', 'parcelLengthCm', 'parcelBreadthCm', 'parcelHeightCm']) {
+    if (data[key] === undefined) continue
+    data[key] = Number(data[key])
+    if (!Number.isFinite(data[key]) || data[key] <= 0) throw new HttpError(400, 'Parcel weight and size must be more than 0')
+  }
+
+  if (data.cartRemindersEnabled !== undefined) data.cartRemindersEnabled = !!data.cartRemindersEnabled
+  for (const key of ['cartReminder1Hours', 'cartReminder2Hours']) {
+    if (data[key] === undefined) continue
+    data[key] = Number(data[key])
+    if (!Number.isFinite(data[key]) || data[key] < 0 || data[key] > 24 * 14) throw new HttpError(400, 'Reminder times must be between 0 and 336 hours')
+  }
+  if (data.cartReminder1Hours !== undefined && data.cartReminder1Hours < 0.5) throw new HttpError(400, 'The first reminder must wait at least 30 minutes')
+  if (data.cartReminder2Hours && data.cartReminder1Hours !== undefined && data.cartReminder2Hours <= data.cartReminder1Hours) {
+    throw new HttpError(400, 'The second reminder must come after the first (or set it to 0 to send only one)')
+  }
+  if (data.cartReminderCode !== undefined) {
+    data.cartReminderCode = String(data.cartReminderCode ?? '').trim().toUpperCase().slice(0, 40)
+    if (data.cartReminderCode) {
+      const c = await prisma.coupon.findUnique({ where: { code: data.cartReminderCode } })
+      if (!c || c.isAutomatic) throw new HttpError(400, `There's no discount code "${data.cartReminderCode}" — create it in Discounts first`)
     }
   }
 

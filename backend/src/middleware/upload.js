@@ -27,4 +27,16 @@ const upload = multer({
   limits: { fileSize: 8 * 1024 * 1024 }, // 8MB
 })
 
-module.exports = { upload, UPLOAD_DIR }
+// Product videos: larger files, video formats only
+const VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'])
+const VIDEO_MAX_MB = 100
+
+const uploadVideo = multer({
+  storage,
+  fileFilter: (req, file, cb) => (VIDEO_TYPES.has(file.mimetype)
+    ? cb(null, true)
+    : cb(new Error('Only MP4, WEBM or MOV videos are allowed'))),
+  limits: { fileSize: VIDEO_MAX_MB * 1024 * 1024 },
+})
+
+module.exports = { upload, uploadVideo, UPLOAD_DIR, VIDEO_MAX_MB }

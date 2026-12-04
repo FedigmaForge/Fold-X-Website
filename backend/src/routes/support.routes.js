@@ -2,6 +2,7 @@ const { Router } = require('express')
 const prisma = require('../lib/prisma')
 const { requireAuth, requireAdmin } = require('../middleware/auth')
 const { asyncRoute, HttpError } = require('../middleware/errorHandler')
+const emails = require('../lib/emails')
 const { logAudit } = require('../lib/audit')
 const { restoreStock } = require('../lib/stock')
 
@@ -226,6 +227,7 @@ router.put('/admin/returns/:id', requireAdmin, asyncRoute(async (req, res) => {
     return r
   })
   if (data.status) {
+    emails.returnUpdated(current, current.order, data.status, data.adminNote)
     await logAudit({ actor: req.user, action: 'return.status', entityType: 'ReturnRequest', entityId: current.id, summary: `Return on order ${current.orderId} ${STATUS_TEXT[data.status]}` })
   }
   res.json(updated)

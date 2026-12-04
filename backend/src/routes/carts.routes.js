@@ -1,6 +1,10 @@
 const { Router } = require('express')
 const prisma = require('../lib/prisma')
-const { requireAdmin } = require('../middleware/auth')
+const { requireAdmin, requireRole } = require('../middleware/auth')
+const { CATALOG_WRITE_ROLES } = require('../lib/roles')
+const { runCartReminders, validStopLink } = require('../lib/cartReminders')
+const emails = require('../lib/emails')
+const { logAudit } = require('../lib/audit')
 const { asyncRoute, HttpError } = require('../middleware/errorHandler')
 const { isProductVisible } = require('../lib/visibility')
 const { variantLabel } = require('../lib/stock')
@@ -140,6 +144,36 @@ router.post('/admin/carts/:id/reminded', requireAdmin, asyncRoute(async (req, re
 router.delete('/admin/carts/:id', requireAdmin, asyncRoute(async (req, res) => {
   await prisma.abandonedCart.deleteMany({ where: { id: req.params.id } })
   res.status(204).end()
+}))
+
+// POST /api/admin/carts/reminders/run — send any automatic reminders that are due now
+// (they also go out by themselves every 10 minutes)
+router.post('/admin/carts/reminders/run', requireRole(...CATALOG_WRITE_ROLES), asyncRoute(async (req, res) => {
+  const result = await runCartReminders()
+  if (result.sent) await logAudit({ actor: req.user, action: 'carts.reminders', entityType: 'AbandonedCart', summary: `Sent ${result.sent} abandoned-cart reminder email(s)` })
+  res.json(result)
+}))
+
+// GET  /api/carts/reminders/stop?e=&t= — "Don't send me bag reminders" (shows a page)
+// POST /api/carts/reminders/stop?e=&t= — one-click from the mail app
+async function stopReminders(req) {
+  const email = String(req.query.e ?? '').trim().toLowerCase()
+  if (!validStopLink(email, req.query.t)) return false
+  await prisma.customerProfile.upsert({ where: { email }, create: { email, tags: [], cartRemindersOff: true }, update: { cartRemindersOff: true } })
+  return true
+}
+router.get('/carts/reminders/stop', asyncRoute(async (req, res) => {
+  const ok = await stopReminders(req)
+  const st = await emails.store()
+  res.status(ok ? 200 : 400).type('html').send(emails.layout(st, {
+    heading: ok ? 'No more bag reminders' : 'This link isn’t valid',
+    body: ok
+      ? `<p>We won’t email ${emails.esc(String(req.query.e))} about items left in the bag any more. Order and delivery emails are not affected.</p>`
+      : '<p>Please use the link from the most recent reminder, or reply to it and we’ll stop them for you.</p>',
+  }))
+}))
+router.post('/carts/reminders/stop', asyncRoute(async (req, res) => {
+  res.status((await stopReminders(req)) ? 200 : 400).json({ ok: true })
 }))
 
 module.exports = router

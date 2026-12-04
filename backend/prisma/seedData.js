@@ -1,6 +1,6 @@
 // Shared by prisma/seed.js (CLI: `npm run seed`) and the admin
 // "Reset to Demo Data" endpoint (routes/adminData.routes.js) — both need to
-// load src/data/mockData.js and upsert it into the DB the same way.
+// load frontend/src/data/mockData.js and upsert it into the DB the same way.
 const path = require('path')
 const { pathToFileURL } = require('url')
 const bcrypt = require('bcryptjs')
@@ -10,7 +10,7 @@ const ADMIN_EMAIL = 'admin@foldx.com'
 const ADMIN_PASSWORD = 'admin123'
 
 async function loadMockData() {
-  const mockDataPath = path.resolve(__dirname, '../../src/data/mockData.js')
+  const mockDataPath = path.resolve(__dirname, '../../frontend/src/data/mockData.js')
   return import(pathToFileURL(mockDataPath).href)
 }
 

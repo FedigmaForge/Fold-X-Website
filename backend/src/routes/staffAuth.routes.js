@@ -7,6 +7,7 @@ const prisma = require('../lib/prisma')
 const { signToken } = require('../lib/jwt')
 const { requireAdmin, requireRole } = require('../middleware/auth')
 const { asyncRoute, HttpError } = require('../middleware/errorHandler')
+const { isDemoPassword } = require('../lib/startupChecks')
 const { ADMIN_ROLES } = require('../lib/roles')
 const { logAudit } = require('../lib/audit')
 const totp = require('../lib/totp')
@@ -112,7 +113,8 @@ router.post('/admin/auth/login', asyncRoute(async (req, res) => {
   const { email, password } = req.body
   if (!email || !password) throw new HttpError(400, 'Email and password are required')
 
-  const user = await prisma.user.findUnique({ where: { email } })
+  const user = (await prisma.user.findUnique({ where: { email: String(email).trim().toLowerCase() } }))
+    ?? (await prisma.user.findUnique({ where: { email: String(email).trim() } }))
   if (!user || !ADMIN_ROLES.includes(user.role)) {
     throw new HttpError(401, 'Invalid credentials')
   }
@@ -120,6 +122,10 @@ router.post('/admin/auth/login', asyncRoute(async (req, res) => {
   if (!valid) {
     await logLogin(req, { user, success: false, reason: 'wrong password' })
     throw new HttpError(401, 'Invalid credentials')
+  }
+  if (isDemoPassword(password)) {
+    await logLogin(req, { user, success: false, reason: 'demo password blocked in production' })
+    throw new HttpError(403, 'This account still uses a demo password. A Super Admin must set a new password (or run the password reset) before it can sign in.')
   }
   if (!user.isActive) {
     await logLogin(req, { user, success: false, reason: 'account deactivated' })

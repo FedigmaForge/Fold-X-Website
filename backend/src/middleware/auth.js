@@ -12,6 +12,11 @@ async function requireAuth(req, res, next) {
     const payload = verifyToken(token)
     const user = await prisma.user.findUnique({ where: { id: payload.sub } })
     if (!user || !user.isActive) return res.status(401).json({ error: 'Not authenticated' })
+    // Signed in before the password was changed/reset → that sign-in is over
+    // (JWT times are whole seconds: anything issued up to the second of the change is out)
+    if (user.passwordChangedAt && payload.iat <= Math.floor(user.passwordChangedAt.getTime() / 1000)) {
+      return res.status(401).json({ error: 'Your password was changed — please sign in again' })
+    }
     req.user = user
     next()
   } catch {

@@ -7,6 +7,8 @@ const { CATALOG_WRITE_ROLES } = require('../lib/roles')
 const { visibleProductWhere, isProductVisible } = require('../lib/visibility')
 const { syncProductStock, recordMovements, variantLabel } = require('../lib/stock')
 const { toSlug, parseGstRate, parseHsnCode, parseSku, parseStock, parsePublishAt } = require('../lib/productInput')
+const { Prisma } = require('@prisma/client')
+const { parseVideos } = require('../lib/videos')
 
 const router = Router()
 
@@ -181,6 +183,7 @@ function parseProductFields(data, { creating }) {
   str('metaDescription', 170)
   if (data.slug !== undefined) out.slug = toSlug(data.slug)
   if (data.images !== undefined) out.images = Array.isArray(data.images) ? data.images.filter((x) => typeof x === 'string') : []
+  const videos = parseVideos(data.videos); if (videos !== undefined) out.videos = videos ?? Prisma.DbNull
   if (data.features !== undefined) out.features = Array.isArray(data.features) ? data.features : []
   if (data.colors !== undefined) out.colors = Array.isArray(data.colors) ? data.colors : []
   if (data.isFeatured !== undefined) out.isFeatured = !!data.isFeatured
@@ -194,6 +197,12 @@ function parseProductFields(data, { creating }) {
     if (out.costPrice !== null && !(out.costPrice >= 0)) throw new HttpError(400, 'Cost price must be ₹0 or more')
   }
   const hsn = parseHsnCode(data.hsnCode); if (hsn !== undefined) out.hsnCode = hsn
+  // Parcel size for the courier — blank falls back to the Settings defaults
+  for (const [key, label] of [['weightKg', 'Weight'], ['lengthCm', 'Length'], ['breadthCm', 'Breadth'], ['heightCm', 'Height']]) {
+    if (data[key] === undefined) continue
+    out[key] = data[key] === null || data[key] === '' ? null : Number(data[key])
+    if (out[key] !== null && !(out[key] > 0)) throw new HttpError(400, `${label} must be more than 0`)
+  }
   const gst = parseGstRate(data.gstRate); if (gst !== undefined) out.gstRate = gst
   const publishAt = parsePublishAt(data.publishAt); if (publishAt !== undefined) out.publishAt = publishAt
   if (data.collectionId !== undefined) out.collectionId = data.collectionId ? String(data.collectionId).trim() : null

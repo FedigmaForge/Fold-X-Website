@@ -25,6 +25,11 @@ model User {
   twoFactorSecret  String? // encrypted TOTP secret
   twoFactorPending String? // encrypted secret awaiting first code during setup
   backupCodes      Json? // bcrypt hashes of unused one-time backup codes
+  // Sign-ins issued before this are no longer accepted (password changed/reset)
+  passwordChangedAt DateTime?
+  resetTokenHash    String?   // sha256 of the emailed reset token
+  resetTokenExpires DateTime?
+  addresses         Json?     // saved delivery addresses [{ id, label, name, phone, line1, city, state, pincode, isDefault }]
   createdAt        DateTime @default(now())
 
   orders  Order[]
@@ -84,6 +89,7 @@ model Product {
   badge             String?
   colors            Json
   images            Json
+  videos            Json? // [{ url, title }] — uploaded MP4/WebM/MOV or a YouTube/Vimeo link; null = none
   description       String    @default("") @db.Text
   features          Json
   isFeatured        Boolean   @default(false)
@@ -93,6 +99,11 @@ model Product {
   metaDescription   String    @default("") @db.Text
   collectionId      String? // named collection (e.g. "heritage"); null = not in one
   allowCustomisation Boolean @default(true) // offer the free leather change (Settings.customLeathers) on this bag
+  // Packed parcel size for the courier (Shiprocket). Blank = Settings.parcel* defaults
+  weightKg          Float?
+  lengthCm          Float?
+  breadthCm         Float?
+  heightCm          Float?
   createdAt         DateTime  @default(now())
 
   collection     Collection?     @relation(fields: [collectionId], references: [id], onDelete: SetNull)
@@ -177,7 +188,16 @@ model Order {
   paymentStatus   String    @default("pending") // pending|paid|partially_refunded|refunded
   refundedAmount  Float     @default(0)
   courier         String?
-  trackingNumber  String?
+  trackingNumber  String? // AWB when shipped through Shiprocket
+  // Shiprocket — set once the order has been sent there (see lib/shiprocket.js)
+  shiprocketOrderId    String?
+  shiprocketShipmentId String?
+  shipmentStatus       String? // Shiprocket's latest status text, e.g. "IN TRANSIT"
+  trackingUrl          String?   @db.Text
+  labelUrl             String?   @db.Text
+  pickupScheduledAt    DateTime?
+  expectedDelivery     DateTime?
+  shipmentError        String?   @db.Text // last failed Shiprocket call, shown to staff
   cancelReason    String?   @db.Text
   // True while this order's quantities are subtracted from Product.stock.
   // Cancelling restores stock and clears it; un-cancelling deducts again.
@@ -285,6 +305,21 @@ model Settings {
   legalName             String  @default("")
   tradeName             String  @default("") // registered trade name on the GST certificate, e.g. "M/s Kapsons Enterprises"
   businessType          String  @default("") // constitution of business, e.g. "Proprietorship"
+  // Shiprocket delivery partner. API login lives in backend/.env; these are the store's choices
+  shiprocketEnabled        Boolean @default(false)
+  shiprocketAutoCreate     Boolean @default(true) // send orders to Shiprocket as soon as they're ready to pack
+  shiprocketAutoShip       Boolean @default(false) // also assign a courier + book pickup (charges the Shiprocket wallet)
+  shiprocketPickupLocation String  @default("Primary") // pickup address nickname, as saved in Shiprocket
+  pickupPincode            String  @default("") // where parcels are collected from — for delivery-time checks
+  parcelWeightKg           Float   @default(1)
+  parcelLengthCm           Float   @default(35)
+  parcelBreadthCm          Float   @default(15)
+  parcelHeightCm           Float   @default(30)
+  // Automatic abandoned-cart emails (lib/cartReminders.js)
+  cartRemindersEnabled     Boolean @default(true)
+  cartReminder1Hours       Float   @default(1)  // first email this long after the shopper left checkout
+  cartReminder2Hours       Float   @default(24) // second (last) email; 0 = only send one
+  cartReminderCode         String  @default("") // optional discount code offered in the second email
 
   @@map("foldx_settings")
 }
@@ -327,6 +362,18 @@ model NewsletterSubscriber {
   createdAt DateTime @default(now())
 
   @@map("foldx_newsletter_subscriber")
+}
+
+// A newsletter email sent from admin → Subscribers
+model NewsletterCampaign {
+  id        String   @id @default(cuid())
+  subject   String
+  body      String   @db.Text // lightweight markdown, as on content pages
+  sentCount Int      @default(0)
+  sentBy    String?
+  createdAt DateTime @default(now())
+
+  @@map("foldx_newsletter_campaign")
 }
 
 // Editable content pages (About, FAQ, policies…) served at /pages/:slug.
@@ -438,6 +485,7 @@ model CustomerProfile {
   isBlocked   Boolean  @default(false) // can't place orders (and can't log in, if registered)
   blockReason String   @default("") @db.Text
   codDisabled Boolean  @default(false) // COD withheld for this customer only
+  cartRemindersOff Boolean @default(false) // asked not to get abandoned-cart emails
   updatedAt   DateTime @updatedAt
 
   @@map("foldx_customer_profile")
@@ -511,7 +559,8 @@ model AbandonedCart {
   subtotal       Float
   lastActivityAt DateTime  @default(now())
   remindedAt     DateTime?
-  reminderCount  Int       @default(0)
+  reminderCount  Int       @default(0) // manual + automatic reminders sent
+  autoReminders  Int       @default(0) // automatic emails sent (max 2)
   recoveredAt    DateTime?
   orderId        String?
   createdAt      DateTime  @default(now())

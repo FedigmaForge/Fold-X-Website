@@ -61,8 +61,10 @@ router.post('/admin/import', requireRole(...CATALOG_WRITE_ROLES), asyncRoute(asy
 }))
 
 // POST /api/admin/reset-demo-data — wipes and re-seeds from src/data/mockData.js
-// Wipes every table (customers, orders, staff, audit log) — Super Admin only
+// Wipes every table (customers, orders, staff, audit log) — Super Admin only,
+// and never on a production server (the demo data isn't shipped there either)
 router.post('/admin/reset-demo-data', requireRole('superadmin'), asyncRoute(async (req, res) => {
+  if (process.env.NODE_ENV === 'production') throw new HttpError(403, 'Demo data can’t be loaded on the live store')
   await wipeAll(prisma)
   await seedAll(prisma)
   res.json({ success: true })

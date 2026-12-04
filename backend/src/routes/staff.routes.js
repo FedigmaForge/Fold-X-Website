@@ -29,7 +29,7 @@ router.get('/admin/staff', asyncRoute(async (req, res) => {
 router.post('/admin/staff', asyncRoute(async (req, res) => {
   const { name, email, password, role } = req.body
   if (!name || !email || !password) throw new HttpError(400, 'name, email and password are required')
-  if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters')
+  if (String(password).length < 8) throw new HttpError(400, 'Password must be at least 8 characters')
   if (!ADMIN_ROLES.includes(role)) throw new HttpError(400, `role must be one of: ${ADMIN_ROLES.join(', ')}`)
 
   const existing = await prisma.user.findUnique({ where: { email } })

@@ -13,6 +13,10 @@ const { assertCanOrder } = require('../lib/customers')
 const { recordCapture, recordRefund } = require('../lib/ledger')
 const { markRecovered } = require('./carts.routes')
 const { isLive, getClient, verifySignature, assertCheckoutAvailable } = require('../lib/razorpay')
+const { redeemCoupon, changeOrderStatus } = require('../lib/orderStatus')
+const shipping = require('../lib/shipping')
+const emails = require('../lib/emails')
+const shiprocket = require('../lib/shiprocket')
 
 const router = Router()
 
@@ -35,7 +39,7 @@ function serializeOrder(order) {
 // Customer-facing shape: drops staff-only fields (the cancel reason is written
 // for colleagues, not customers; stockDeducted is internal bookkeeping).
 function serializeCustomerOrder(order) {
-  const { cancelReason, stockDeducted, ...rest } = serializeOrder(order)
+  const { cancelReason, stockDeducted, shipmentError, labelUrl, shiprocketOrderId, shiprocketShipmentId, ...rest } = serializeOrder(order)
   // The product snapshot carries FoldX's cost price for the profit view — never show it to customers
   rest.items = rest.items.map(({ product, ...item }) => {
     const { costPrice, ...publicProduct } = product ?? {}
@@ -43,34 +47,6 @@ function serializeCustomerOrder(order) {
   })
   return rest
 }
-
-// Records a coupon use. The conditional increment means two shoppers can't
-// both take the last use of a limited code; if that happens after payment,
-// the order still stands (they paid the discounted price) and is flagged.
-async function redeemCoupon(tx, { couponId, orderId, email, discount }) {
-  const coupon = await tx.coupon.findUnique({ where: { id: couponId } })
-  if (!coupon) return
-  const { count } = await tx.coupon.updateMany({
-    where: { id: couponId, ...(coupon.usageLimit != null && { usedCount: { lt: coupon.usageLimit } }) },
-    data: { usedCount: { increment: 1 } },
-  })
-  if (!count) {
-    await tx.coupon.update({ where: { id: couponId }, data: { usedCount: { increment: 1 } } })
-    await tx.orderEvent.create({ data: { orderId, type: 'note', message: `⚠ Discount ${coupon.code} went over its usage limit with this order`, actorName: 'System' } })
-  }
-  await tx.couponRedemption.create({ data: { couponId, orderId, email: email.trim().toLowerCase(), discount } })
-}
-
-// Cancelling frees the coupon use again; un-cancelling takes it back
-async function releaseCoupon(tx, orderId) {
-  const redemptions = await tx.couponRedemption.findMany({ where: { orderId } })
-  for (const r of redemptions) {
-    await tx.couponRedemption.delete({ where: { id: r.id } })
-    await tx.coupon.updateMany({ where: { id: r.couponId, usedCount: { gt: 0 } }, data: { usedCount: { decrement: 1 } } })
-  }
-}
-
-const orderLines = (items) => items.map((i) => ({ productId: i.productId, variantId: i.variantId, quantity: i.quantity }))
 
 function cleanAddress(a) {
   const field = (k, max = 120) => String(a?.[k] ?? '').trim().slice(0, max)
@@ -214,6 +190,10 @@ router.post('/orders', asyncRoute(async (req, res) => {
     }
     return created
   })
+  // Paid online → hand it to the delivery partner (runs after the response; COD waits for staff confirmation)
+  if (!isCod) setImmediate(() => shipping.autoDispatch(order.id))
+  emails.orderPlaced(order)
+  emails.newOrderAlert(order)
   res.status(201).json(serializeCustomerOrder(order))
 }))
 
@@ -341,59 +321,8 @@ router.put('/admin/orders/:id/status', requireAdmin, asyncRoute(async (req, res)
   const current = await findAdminOrder(req.params.id)
   if (current.status === status) return res.json(serializeOrder(current))
 
-  const isCod = current.paymentMethod === 'cod'
-  // A COD order isn't packed until someone has confirmed it with the customer
-  if (isCod && !current.codConfirmedAt && ['processing', 'shipped', 'delivered'].includes(status)) {
-    throw new HttpError(409, 'Confirm this cash-on-delivery order with the customer first')
-  }
-  const codRefused = isCod && status === 'cancelled' && !!req.body.codRefused
-  const cashCollected = isCod && status === 'delivered' && current.paymentStatus === 'pending'
-
-  const lines = orderLines(current.items)
-  const cancelling = status === 'cancelled'
-  const reopening = current.status === 'cancelled'
-
-  await prisma.$transaction(async (tx) => {
-    let stockDeducted = current.stockDeducted
-    let stockNote = null
-    if (cancelling && current.stockDeducted) {
-      await restoreStock(tx, lines, { orderId: current.id, actorName: req.user.name, reason: 'cancel' })
-      stockDeducted = false
-      stockNote = 'Items returned to stock'
-    } else if (reopening && !current.stockDeducted) {
-      const oversold = await deductStock(tx, lines, { orderId: current.id, actorName: req.user.name, reason: 'sale' })
-      stockDeducted = true
-      stockNote = oversold.length ? `⚠ Not enough stock to re-reserve: ${oversold.join('; ')}` : 'Items deducted from stock again'
-    }
-    if (cancelling) await releaseCoupon(tx, current.id)
-    if (reopening && current.couponId) {
-      await redeemCoupon(tx, { couponId: current.couponId, orderId: current.id, email: current.customerEmail, discount: current.discount })
-    }
-    await tx.order.update({
-      where: { id: current.id },
-      data: {
-        status,
-        stockDeducted,
-        ...(cancelling && { cancelReason }),
-        ...(codRefused && { codRefused: true }),
-        ...(cashCollected && { paymentStatus: 'paid' }),
-      },
-    })
-    const reasonSuffix = cancelling && cancelReason ? ` — ${cancelReason}` : ''
-    await tx.orderEvent.create({
-      data: { orderId: current.id, type: 'status', message: `Status changed from ${current.status} to ${status}${reasonSuffix}`, actorName: req.user.name },
-    })
-    if (stockNote) {
-      await tx.orderEvent.create({ data: { orderId: current.id, type: 'status', message: stockNote, actorName: req.user.name } })
-    }
-    if (cashCollected) {
-      await recordCapture(tx, current, { actorName: req.user.name })
-      await tx.orderEvent.create({ data: { orderId: current.id, type: 'status', message: `Cash collected on delivery — ₹${current.total.toLocaleString('en-IN')}`, actorName: req.user.name } })
-    }
-    if (codRefused) {
-      await tx.orderEvent.create({ data: { orderId: current.id, type: 'note', message: 'Customer refused the cash-on-delivery parcel (RTO). Repeated refusals stop COD for this customer.', actorName: req.user.name } })
-    }
-  })
+  await changeOrderStatus(current, status, { actorName: req.user.name, cancelReason, codRefused: !!req.body.codRefused })
+  if (status === 'cancelled') await shipping.cancelIfShipmentPending(current.id)
   await logAudit({ actor: req.user, action: 'order.status_update', entityType: 'Order', entityId: current.id, summary: `Set order ${current.id} to "${status}"` })
   res.json(serializeOrder(await findAdminOrder(current.id)))
 }))
@@ -416,6 +345,7 @@ router.post('/admin/orders/:id/cod/confirm', requireAdmin, asyncRoute(async (req
       data: { orderId: current.id, type: 'status', message: `Cash-on-delivery order confirmed with the customer${note ? ` — ${note}` : ''}${current.status === 'pending' ? '; moved to processing' : ''}`, actorName: req.user.name },
     }),
   ])
+  await shipping.autoDispatch(current.id)
   await logAudit({ actor: req.user, action: 'order.cod_confirm', entityType: 'Order', entityId: current.id, summary: `Confirmed COD order ${current.id}` })
   res.json(serializeOrder(await findAdminOrder(current.id)))
 }))
@@ -432,6 +362,37 @@ router.put('/admin/orders/:id/shipping', requireAdmin, asyncRoute(async (req, re
     : 'Shipping details cleared'
   await addEvent(current.id, 'shipping', message, req.user)
   await logAudit({ actor: req.user, action: 'order.shipping_update', entityType: 'Order', entityId: current.id, summary: `Updated shipping for order ${current.id}` })
+  res.json(serializeOrder(await findAdminOrder(current.id)))
+}))
+
+// ─── Delivery partner (Shiprocket) ── see lib/shipping.js for the workflow
+// GET /api/admin/shiprocket/status → is it connected, and in which mode
+router.get('/admin/shiprocket/status', requireAdmin, asyncRoute(async (req, res) => {
+  const settings = await prisma.settings.findUnique({ where: { id: 1 } })
+  res.json({
+    mode: shiprocket.isLive() ? 'live' : shiprocket.isMock() ? 'test' : 'off',
+    enabled: !!settings?.shiprocketEnabled,
+    webhookReady: !!process.env.SHIPROCKET_WEBHOOK_TOKEN,
+  })
+}))
+
+const SHIPROCKET_ACTIONS = {
+  send: { run: (id, user) => shipping.sendToShiprocket(id, { actorName: user.name }), summary: 'Sent order {id} to Shiprocket' },
+  book: { run: (id, user, body) => shipping.bookCourier(id, { actorName: user.name, courierId: body.courierId }), summary: 'Booked a courier for order {id}' },
+  label: { run: (id) => shipping.fetchLabel(id), summary: null },
+  track: { run: (id) => shipping.refreshTracking(id), summary: null },
+  cancel: { run: (id, user) => shipping.cancelShipment(id, { actorName: user.name }), summary: 'Cancelled the Shiprocket shipment for order {id}' },
+}
+
+// POST /api/admin/orders/:id/shiprocket/:action — send | book | label | track | cancel
+router.post('/admin/orders/:id/shiprocket/:action', requireAdmin, asyncRoute(async (req, res) => {
+  const action = SHIPROCKET_ACTIONS[req.params.action]
+  if (!action) throw new HttpError(404, 'Unknown shipping action')
+  const current = await findAdminOrder(req.params.id)
+  await action.run(current.id, req.user, req.body ?? {})
+  if (action.summary) {
+    await logAudit({ actor: req.user, action: `order.shiprocket_${req.params.action}`, entityType: 'Order', entityId: current.id, summary: action.summary.replace('{id}', current.id) })
+  }
   res.json(serializeOrder(await findAdminOrder(current.id)))
 }))
 
@@ -489,6 +450,7 @@ router.post('/admin/orders/:id/refund', requireRole(...REFUND_ROLES), asyncRoute
     ? 'cash-on-delivery order — pay back by UPI or bank transfer'
     : refundRef ? `Razorpay ${refundRef}` : 'mock refund — no real money moved'
   await addEvent(current.id, 'refund', `Refunded ₹${amount.toFixed(2)} (${refLabel})${reason ? ` — ${reason}` : ''}`, req.user)
+  emails.refundIssued(current, amount)
   await logAudit({ actor: req.user, action: 'order.refund', entityType: 'Order', entityId: current.id, summary: `Refunded ₹${amount.toFixed(2)} on order ${current.id}` })
   res.json(serializeOrder(await findAdminOrder(current.id)))
 }))

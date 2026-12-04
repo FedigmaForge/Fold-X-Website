@@ -1,0 +1,11 @@
+User-agent: *
+Disallow: /admin
+Disallow: /checkout
+Disallow: /account
+Disallow: /wishlist
+Disallow: /cart/
+Disallow: /order-confirmation/
+Disallow: /reset-password
+
+# Replace with your real domain when the site goes live
+Sitemap: https://www.foldx.co.in/sitemap.xml

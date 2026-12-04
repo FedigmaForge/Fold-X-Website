@@ -101,7 +101,11 @@ const VALIDATORS = {
 
   homeTiles: (v) => tiles(v, 'Tile', 8),
 
-  homeGifting: (v) => tiles(v, 'Gifting banner', 3),
+  // Same as tiles, plus an optional portrait image used on phones
+  homeGifting: (v) => tiles(v, 'Gifting banner', 3).map((tile, i) => {
+    const mobile = v[i]?.mobileImage && String(v[i].mobileImage).trim()
+    return mobile ? { ...tile, mobileImage: image(mobile, `Gifting banner ${i + 1} phone image`) } : tile
+  }),
 
   homeMoments: (v) => ({
     title: text(v?.title, 'Section title', { max: 60 }),
@@ -154,6 +158,16 @@ const VALIDATORS = {
   }),
 
   homeEditorial: bannerBlock,
+
+  // Product page information panels — lightweight markdown, rendered as React
+  // elements (never raw HTML) by the storefront's MarkdownLite.
+  productInfo: (v) => ({
+    countryOfOrigin: text(v?.countryOfOrigin, 'Country of origin', { max: 60, required: false }),
+    manufacturer: text(v?.manufacturer, 'Manufacturer details', { max: 3000, required: false }),
+    consumerCare: text(v?.consumerCare, 'Consumer care details', { max: 3000, required: false }),
+    shipping: text(v?.shipping, 'Delivery & shipping policy', { max: 3000, required: false }),
+    returns: text(v?.returns, 'Exchange & returns policy', { max: 3000, required: false }),
+  }),
 }
 
 const LABELS = {
@@ -169,6 +183,7 @@ const LABELS = {
   categoryBanners: 'category page banners',
   giftStore: 'gift store page',
   footer: 'footer',
+  productInfo: 'product page information',
 }
 
 function checkKey(key) {
